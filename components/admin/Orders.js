@@ -9,7 +9,7 @@ import { config } from '@/lib/config';
 
 const FILTERS = ['전체', '접수', '발송중', '발송완료', '취소'];
 const UNPAID = '미입금'; // 상태와 별개인 필터: 입금 안 됐고 취소가 아닌 주문
-const DUP = '중복 의심'; // 같은 받는 분(이름+전화)이 2번 이상 들어간 주문
+const DUP = '중복 의심'; // 이름·전화번호·주소·주문 내용이 모두 같은 배송지가 2번 이상 들어간 주문
 const NEXT = { 접수: '발송중', 발송중: '발송완료' };
 const STAMP = { 발송중: 'shipped_at', 발송완료: 'delivered_at' };
 
@@ -24,6 +24,12 @@ const md = (ymd) => (ymd ? `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10)
 // 송장 업로드 짝 맞추기용
 const personKey = (name, tel) => `${String(name || '').replace(/\s/g, '')}|${String(tel || '').replace(/\D/g, '')}`;
 const addrKey = (v) => String(v || '').replace(/[\s,.()\-]/g, '');
+// 중복 의심용 주문 내용: 같은 상품은 수량을 합친 뒤 "product_id:수량"을 product_id 순으로 이어 붙임
+const itemsKey = (s) => {
+  const qty = {};
+  for (const it of s.shipment_items || []) qty[it.product_id] = (qty[it.product_id] || 0) + it.qty;
+  return Object.keys(qty).map(Number).sort((a, b) => a - b).map((id) => `${id}:${qty[id]}`).join(',');
+};
 const itemLabel = (it) => it.products?.ship_name?.trim() || `${it.products?.name}${Number(it.products?.weight_kg)}k`;
 
 export default function Orders({ orders, reload, notify }) {
@@ -37,14 +43,20 @@ export default function Orders({ orders, reload, notify }) {
   const [editing, setEditing] = useState(null); // 송장이 여러 개인 배송지를 고치는 중이면 그 배송지 id
   const fileRef = useRef();
 
-  // 중복 의심: 취소·파기가 아닌 주문의 배송지를 "받는 사람 이름(공백 제거) + 전화(숫자만)"로 묶어
+  // 중복 의심: 취소·파기가 아닌 주문의 배송지를
+  // "받는 사람 이름(공백 제거) + 전화(숫자만) + 주소(공백·쉼표·마침표·괄호·하이픈 제거) + 주문 내용"으로 묶어
   // 같은 키가 2번 이상(다른 주문이든 같은 주문 안이든) 나오면 표시. 화면 계산만 함
   const dup = useMemo(() => {
     const byKey = {};
     for (const o of orders) {
       if (o.status === '취소' || o.purged_at) continue;
       for (const s of o.shipments || []) {
-        (byKey[personKey(s.recipient_name, s.recipient_phone)] ||= []).push({ oid: o.id, sid: s.id });
+        const key = [
+          personKey(s.recipient_name, s.recipient_phone),
+          addrKey(`${s.address1 || ''}${s.address2 || ''}`),
+          itemsKey(s),
+        ].join('|');
+        (byKey[key] ||= []).push({ oid: o.id, sid: s.id });
       }
     }
     const ships = {}; // 배송지 id → 마우스 올렸을 때 보일 글
@@ -56,7 +68,7 @@ export default function Orders({ orders, reload, notify }) {
         const sameOrder = list.filter((y) => y.oid === x.oid).length > 1;
         ships[x.sid] = [
           `겹치는 주문: ${ids.map((id) => `${id}번`).join(', ')}`,
-          sameOrder && '(같은 주문 안에 같은 분이 2번 이상 있어요)',
+          sameOrder && '(같은 주문 안에 똑같은 배송이 2번 이상 있어요)',
         ].filter(Boolean).join('\n');
         orderIds.add(x.oid);
       }
