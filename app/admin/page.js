@@ -43,6 +43,15 @@ export default function AdminPage() {
 
   useEffect(() => { if (session) reload(); }, [session, reload]);
 
+  // 카카오 로그인에서 돌아왔을 때 (/admin?kakao=connected|error) 알림 띄우고 주소 정리
+  useEffect(() => {
+    const k = new URLSearchParams(window.location.search).get('kakao');
+    if (!k) return;
+    if (k === 'connected') alert('카톡 알림이 연결됐어요');
+    else alert('카톡 알림을 연결하지 못했어요. 다시 시도해 주세요.');
+    window.history.replaceState(null, '', '/admin');
+  }, []);
+
   // 이번 시즌 주문만 (한국시간 주문일 >= 시즌 시작일). 지난 시즌 주문은 지우지 않고 숨기기만 함
   const seasonOrders = useMemo(
     () => (showPast || !seasonStart ? orders : orders.filter((o) => kstDate(o.created_at) >= seasonStart)),
@@ -90,6 +99,7 @@ export default function AdminPage() {
           ))}
         </nav>
         <div className="right">
+          <KakaoStatus token={session.access_token} notify={notify} />
           {seasonStart
             ? <span>이번 시즌: {seasonStart}부터</span>
             : <span style={{ color: 'var(--accent-text)', fontWeight: 700 }}>시즌 시작일을 정해 주세요</span>}
@@ -108,6 +118,53 @@ export default function AdminPage() {
       </main>
       {flash && <div className="flash" role="status">{flash}</div>}
     </div>
+  );
+}
+
+// 상단 바의 카톡 알림 상태. 서버(/api/kakao/status)는 연결 여부와 만료일만 줌 (토큰 값은 안 줌)
+function KakaoStatus({ token, notify }) {
+  const [st, setSt] = useState(null); // null = 확인 중, { connected, refresh_expires_at } 또는 { failed: true }
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    fetch('/api/kakao/status', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d) => alive && setSt(d))
+      .catch(() => alive && setSt({ failed: true }));
+    return () => { alive = false; };
+  }, [token]);
+
+  const connect = () => { window.location.href = `/api/kakao/login?token=${encodeURIComponent(token)}`; };
+
+  async function test() {
+    setSending(true);
+    try {
+      const r = await fetch('/api/kakao/test', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+      notify(r.ok ? '테스트 알림을 보냈어요. 카톡을 확인해 보세요.' : '테스트 알림을 보내지 못했어요. 다시 연결해 보세요.');
+    } catch {
+      notify('테스트 알림을 보내지 못했어요.');
+    }
+    setSending(false);
+  }
+
+  const small = { height: 32, fontSize: 13, padding: '0 10px' };
+  if (!st) return <span>카톡 알림 확인 중…</span>;
+  if (st.failed) return <span title="서버 환경 변수(SUPABASE_SERVICE_ROLE_KEY 등)를 확인해 주세요">카톡 알림 상태를 못 읽었어요</span>;
+  if (!st.connected) {
+    return <button className="btn" style={{ height: 36 }} onClick={connect}>카톡 알림 연결</button>;
+  }
+  const until = st.refresh_expires_at ? kstDate(st.refresh_expires_at) : '';
+  const soon = st.refresh_expires_at && new Date(st.refresh_expires_at).getTime() - Date.now() < 14 * 86400000;
+  return (
+    <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+      <span style={soon ? { color: '#C4320A', fontWeight: 700 } : { color: 'var(--text)' }}>
+        카톡 알림 켜짐{until && ` (${until}까지)`}
+      </span>
+      <button className="btn" style={small} onClick={connect}>다시 연결</button>
+      <button className="btn" style={small} onClick={test} disabled={sending}>{sending ? '보내는 중…' : '테스트 알림 보내기'}</button>
+    </span>
   );
 }
 

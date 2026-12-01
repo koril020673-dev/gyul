@@ -54,8 +54,10 @@ export default function OrderPage() {
     );
 
   function openPostcode(i) {
-    if (!window.daum?.Postcode) { setError('주소 검색을 불러오는 중이에요. 잠시 후 다시 눌러 주세요.'); return; }
-    new window.daum.Postcode({
+    // 새 주소(kakaocdn)는 window.kakao.Postcode, 예전 이름 window.daum.Postcode 도 대비
+    const Postcode = window.kakao?.Postcode || window.daum?.Postcode;
+    if (!Postcode) { setError('주소 검색을 불러오는 중이에요. 잠시 후 다시 눌러 주세요.'); return; }
+    new Postcode({
       oncomplete: (d) => updateShip(i, { zipcode: d.zonecode, address1: d.roadAddress || d.jibunAddress }),
     }).open();
   }
@@ -87,6 +89,15 @@ export default function OrderPage() {
       loadProducts(); // 판매 종료 등 바뀐 상품 목록 다시 반영
       return;
     }
+    // 새 주문 카톡 알림 (기다리지 않음. 실패해도 고객 화면에는 아무 영향 없음)
+    try {
+      fetch('/api/notify-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order_id: data?.order_id }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
     setDone({ ...data, name: buyer.name });
     window.scrollTo(0, 0);
   }
@@ -116,7 +127,7 @@ export default function OrderPage() {
 
   return (
     <main className="shop">
-      <Script src="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js" strategy="lazyOnload" />
+      <Script src="https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js" strategy="lazyOnload" />
       <header className="hero">
         <small>{config.farmName} · 제주</small>
         <h1>감귤 주문서</h1>

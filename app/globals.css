@@ -90,7 +90,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .tabs button { border: 0; background: none; padding: 10px 14px; border-radius: 8px; color: var(--sub); cursor: pointer; }
 .tabs button[aria-current='page'] { background: var(--accent-soft); color: var(--accent-text); font-weight: 700; }
-.topbar .right { margin-left: auto; display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--sub); }
+.topbar .right { margin-left: auto; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 13px; color: var(--sub); }
 .container { max-width: 1600px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .stat { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }

@@ -9,6 +9,7 @@ import { config } from '@/lib/config';
 
 const FILTERS = ['전체', '접수', '발송중', '발송완료', '취소'];
 const UNPAID = '미입금'; // 상태와 별개인 필터: 입금 안 됐고 취소가 아닌 주문
+const DUP = '중복 의심'; // 같은 받는 분(이름+전화)이 2번 이상 들어간 주문
 const NEXT = { 접수: '발송중', 발송중: '발송완료' };
 const STAMP = { 발송중: 'shipped_at', 발송완료: 'delivered_at' };
 
@@ -36,16 +37,44 @@ export default function Orders({ orders, reload, notify }) {
   const [editing, setEditing] = useState(null); // 송장이 여러 개인 배송지를 고치는 중이면 그 배송지 id
   const fileRef = useRef();
 
+  // 중복 의심: 취소·파기가 아닌 주문의 배송지를 "받는 사람 이름(공백 제거) + 전화(숫자만)"로 묶어
+  // 같은 키가 2번 이상(다른 주문이든 같은 주문 안이든) 나오면 표시. 화면 계산만 함
+  const dup = useMemo(() => {
+    const byKey = {};
+    for (const o of orders) {
+      if (o.status === '취소' || o.purged_at) continue;
+      for (const s of o.shipments || []) {
+        (byKey[personKey(s.recipient_name, s.recipient_phone)] ||= []).push({ oid: o.id, sid: s.id });
+      }
+    }
+    const ships = {}; // 배송지 id → 마우스 올렸을 때 보일 글
+    const orderIds = new Set();
+    for (const list of Object.values(byKey)) {
+      if (list.length < 2) continue;
+      const ids = [...new Set(list.map((x) => x.oid))].sort((a, b) => a - b);
+      for (const x of list) {
+        const sameOrder = list.filter((y) => y.oid === x.oid).length > 1;
+        ships[x.sid] = [
+          `겹치는 주문: ${ids.map((id) => `${id}번`).join(', ')}`,
+          sameOrder && '(같은 주문 안에 같은 분이 2번 이상 있어요)',
+        ].filter(Boolean).join('\n');
+        orderIds.add(x.oid);
+      }
+    }
+    return { ships, orderIds };
+  }, [orders]);
+
   const shown = useMemo(() => {
     const k = q.trim().replace(/-/g, '');
     return orders.filter((o) => {
       if (filter === UNPAID) { if (!isUnpaid(o)) return false; }
+      else if (filter === DUP) { if (!dup.orderIds.has(o.id)) return false; }
       else if (filter !== '전체' && o.status !== filter) return false;
       if (!k) return true;
       const hay = [o.id, o.buyer_name, o.buyer_phone, o.payer_name, ...(o.shipments || []).flatMap((s) => [s.recipient_name, s.recipient_phone])].join(' ');
       return hay.includes(k);
     });
-  }, [orders, filter, q]);
+  }, [orders, filter, q, dup]);
 
   const stats = useMemo(() => {
     const ready = orders.filter((o) => o.status === '접수');
@@ -143,6 +172,26 @@ export default function Orders({ orders, reload, notify }) {
     const { data, error } = await supabase.from('orders').delete().in('id', ids).select('id');
     if (error) return notify('삭제 실패: ' + error.message);
     notify(`${data?.length ?? ids.length}건 삭제했어요`);
+    setSel(new Set());
+    reload();
+  }
+
+  // 주문 합치기: 가장 작은 주문번호로 배송지를 모으고 나머지 주문은 지움 (DB 함수 merge_orders)
+  async function mergeSelected() {
+    const picked = orders.filter((o) => sel.has(o.id)).sort((a, b) => a.id - b.id);
+    if (picked.length < 2) return;
+    const target = picked[0];
+    const phones = new Set(picked.map((o) => String(o.buyer_phone || '').replace(/\D/g, '')));
+    const refs = [...new Set(picked.map((o) => o.referrer_name?.trim()).filter(Boolean))];
+    const keptRef = target.referrer_name?.trim() || refs[0];
+    const refNote = refs.length > 1 ? `\n추천인은 ${keptRef}로 남아요.` : '';
+    const ask = phones.size > 1
+      ? `주문자가 다른 주문이 섞여 있어요. 그래도 합칠까요?\n(${picked.length}건 → 주문 ${target.id}번, 주문자는 ${target.buyer_name}로 남아요)${refNote}`
+      : `${picked.length}건을 주문 ${target.id}번으로 합칠까요?${refNote}`;
+    if (!confirm(ask)) return;
+    const { data, error } = await supabase.rpc('merge_orders', { p_ids: picked.map((o) => o.id) });
+    if (error) return notify('합치기 실패: ' + error.message);
+    notify(`${picked.length}건을 주문 ${data}번으로 합쳤어요`);
     setSel(new Set());
     reload();
   }
@@ -292,6 +341,9 @@ export default function Orders({ orders, reload, notify }) {
             <button className="chip" aria-pressed={filter === UNPAID} onClick={() => { setFilter(UNPAID); setSel(new Set()); }}>
               {UNPAID} {orders.filter(isUnpaid).length}
             </button>
+            <button className="chip" aria-pressed={filter === DUP} onClick={() => { setFilter(DUP); setSel(new Set()); }}>
+              {DUP} {dup.orderIds.size}
+            </button>
             <button
               type="button" onClick={deleteSelected} disabled={!sel.size}
               style={{ height: 36, padding: '0 12px', border: 0, borderRadius: 4, background: '#B42318', color: '#fff', fontSize: 13, fontWeight: 700, cursor: sel.size ? 'pointer' : 'not-allowed', opacity: sel.size ? 1 : 0.4 }}
@@ -331,6 +383,7 @@ export default function Orders({ orders, reload, notify }) {
             <button className="btn" onClick={() => setStatus(ids, '취소')}>취소</button>
             <button className="btn" onClick={() => setPaid(ids, true)}>입금확인 체크</button>
             <button className="btn" onClick={() => setPaid(ids, false)}>입금확인 해제</button>
+            <button className="btn" onClick={mergeSelected} disabled={sel.size < 2} title="가장 작은 주문번호로 배송지를 모아요">주문 합치기</button>
           </div>
         )}
 
@@ -371,7 +424,17 @@ export default function Orders({ orders, reload, notify }) {
                           <div className="muted">받는 분 {s.seq} · 개인정보 파기됨 ({date(o.purged_at)})</div>
                         ) : (
                           <>
-                            <div><b>{s.recipient_name}</b> <span className="muted">{phone(s.recipient_phone)}</span></div>
+                            <div>
+                              <b>{s.recipient_name}</b> <span className="muted">{phone(s.recipient_phone)}</span>
+                              {dup.ships[s.id] && (
+                                <span
+                                  title={dup.ships[s.id]}
+                                  style={{ marginLeft: 6, padding: '0 6px', border: '1px solid #D92D20', borderRadius: 4, color: '#B42318', fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap', cursor: 'help' }}
+                                >
+                                  중복 의심
+                                </span>
+                              )}
+                            </div>
                             <div className="muted">({s.zipcode}) {s.address1} {s.address2}</div>
                           </>
                         )}
