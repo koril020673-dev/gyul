@@ -6,14 +6,29 @@ import { won, phone, date, kstDate, kstToday, addDays, trackingList } from '@/li
 import { StatusPill } from '@/components/StatusSteps';
 import { downloadLotteExcel, parseTrackingFile } from '@/lib/excel';
 import { config } from '@/lib/config';
+import { KakaoSdk, shareText, copyText, orderMessage, shippedMessage, trackUrl, siteOrigin } from '@/lib/kakaoShare';
 
 const FILTERS = ['전체', '접수', '발송중', '발송완료', '취소'];
 const UNPAID = '미입금'; // 상태와 별개인 필터: 입금 안 됐고 취소가 아닌 주문
 const DUP = '중복 의심'; // 이름·전화번호·주소·주문 내용이 모두 같은 배송지가 2번 이상 들어간 주문
+const NOSHARE = '배송 안내 안 보냄'; // 송장이 있는데 배송 안내 카톡 버튼을 아직 안 누른 배송지가 있는 주문
 const NEXT = { 접수: '발송중', 발송중: '발송완료' };
+// 공유 창은 실제로 보냈는지 알 수 없음
+const SHARE_TIP = '카톡 공유 창에서 실제로 보냈는지는 알 수 없어서, 버튼을 누른 시각으로 기록해요';
+const MINI = { height: 30, fontSize: 12, padding: '0 8px', borderRadius: 6 };
+const KAKAO_MINI = { ...MINI, border: 0, background: '#FEE500', color: '#191600' };
 const STAMP = { 발송중: 'shipped_at', 발송완료: 'delivered_at' };
 
 const isUnpaid = (o) => !o.paid_at && o.status !== '취소';
+const canShare = (o) => o.status !== '취소' && !o.purged_at;
+const needsShare = (o) => canShare(o) && (o.shipments || []).some((s) => trackingList(s.tracking_no).length && !s.share_sent_at);
+const bySeq = (o) => [...(o.shipments || [])].sort((a, b) => a.seq - b.seq);
+// 공유 문구용 배송지 모양: { recipient_name, items:[{name, weight_kg, qty}] }
+const shareShips = (o) => bySeq(o).map((s) => ({
+  recipient_name: s.recipient_name,
+  items: (s.shipment_items || []).map((it) => ({ name: it.products?.name, weight_kg: it.products?.weight_kg, qty: it.qty })),
+}));
+const orderText = (o) => orderMessage({ orderId: o.id, shipments: shareShips(o), total: o.total_price });
 
 const boxesOf = (o) => (o.shipments || []).reduce((n, s) => n + (s.shipment_items || []).reduce((m, it) => m + it.qty, 0), 0);
 // 금액 = 박스 수 × 상품의 현재 가격 (상품·판매 탭과 같은 방식)
@@ -81,6 +96,7 @@ export default function Orders({ orders, reload, notify }) {
     return orders.filter((o) => {
       if (filter === UNPAID) { if (!isUnpaid(o)) return false; }
       else if (filter === DUP) { if (!dup.orderIds.has(o.id)) return false; }
+      else if (filter === NOSHARE) { if (!needsShare(o)) return false; }
       else if (filter !== '전체' && o.status !== filter) return false;
       if (!k) return true;
       const hay = [o.id, o.buyer_name, o.buyer_phone, o.payer_name, ...(o.shipments || []).flatMap((s) => [s.recipient_name, s.recipient_phone])].join(' ');
@@ -208,6 +224,35 @@ export default function Orders({ orders, reload, notify }) {
     reload();
   }
 
+  // ---------- 카톡 안내 (카카오톡 공유하기) ----------
+  // 공유 창은 실제로 보냈는지 알 수 없으므로 버튼을 누른 시각을 저장
+  async function stamp(table, id, col) {
+    const { error } = await supabase.from(table).update({ [col]: new Date().toISOString() }).eq('id', id);
+    if (error) notify('보낸 시각 저장 실패: ' + error.message);
+    reload();
+  }
+
+  async function shareOrder(o) {
+    const r = await shareText({ text: orderText(o), url: `${siteOrigin()}/lookup`, buttonTitle: '주문 조회', onMessage: notify });
+    if (r !== 'fail' && r !== 'cancel') stamp('orders', o.id, 'order_shared_at');
+  }
+
+  async function shareShip(s) {
+    const nos = trackingList(s.tracking_no);
+    const r = await shareText({ text: shippedMessage(s.recipient_name, nos), url: trackUrl(s.track_token), buttonTitle: '배송 조회', onMessage: notify });
+    if (r !== 'fail' && r !== 'cancel') stamp('shipments', s.id, 'share_sent_at');
+  }
+
+  async function copyMsg(text) {
+    notify((await copyText(text)) ? '문구를 복사했어요. 카톡에 붙여넣어 주세요' : '복사하지 못했어요');
+  }
+
+  // 배송지가 여러 곳인 주문: 받는 분별 조회 링크를 한 줄씩 모아 복사 (공유 템플릿은 200자 제한이라 복사로)
+  function copyRecipientLinks(o) {
+    const lines = bySeq(o).map((s) => `· ${s.recipient_name}님: ${trackUrl(s.track_token)}`);
+    copyMsg([`[${config.farmName}] 주문 ${o.id}번 받는 분별 배송 조회`, ...lines, '받는 분께 각자 링크를 보내 주세요.'].join('\n'));
+  }
+
   async function purgeNow() {
     if (!confirm('보관 기간(6개월)이 지난 발송완료·취소 주문의 이름·연락처·주소를 지금 지울까요?\n지운 개인정보는 되돌릴 수 없어요. (주문번호·금액·상품·추천인 집계는 남아요)')) return;
     const { data, error } = await supabase.rpc('purge_personal_data', { p_months: 6 });
@@ -306,6 +351,7 @@ export default function Orders({ orders, reload, notify }) {
 
   return (
     <>
+      <KakaoSdk />
       <div className="stats">
         <div className="stat"><div>발송 대기 (접수)</div><strong>{stats.ready}건</strong></div>
         <div className="stat"><div>포장할 박스</div><strong>{stats.boxes}박스</strong></div>
@@ -355,6 +401,9 @@ export default function Orders({ orders, reload, notify }) {
             </button>
             <button className="chip" aria-pressed={filter === DUP} onClick={() => { setFilter(DUP); setSel(new Set()); }}>
               {DUP} {dup.orderIds.size}
+            </button>
+            <button className="chip" aria-pressed={filter === NOSHARE} title={SHARE_TIP} onClick={() => { setFilter(NOSHARE); setSel(new Set()); }}>
+              {NOSHARE} {orders.filter(needsShare).length}
             </button>
             <button
               type="button" onClick={deleteSelected} disabled={!sel.size}
@@ -428,6 +477,20 @@ export default function Orders({ orders, reload, notify }) {
                         {o.payer_name && <div className="muted">입금자 {o.payer_name}</div>}
                       </>
                     )}
+                    {canShare(o) && (
+                      <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button type="button" style={KAKAO_MINI} title={SHARE_TIP} onClick={() => shareOrder(o)}>주문 안내 카톡</button>
+                          <button type="button" className="btn" style={MINI} onClick={() => copyMsg(`${orderText(o)}\n주문 조회: ${siteOrigin()}/lookup`)}>문구 복사</button>
+                        </div>
+                        {o.order_shared_at && <span className="muted" style={{ fontSize: 12 }} title={SHARE_TIP}>주문 안내 보냄 {md(kstDate(o.order_shared_at))}</span>}
+                        {(o.shipments || []).length > 1 && (
+                          <button type="button" className="btn" style={MINI} title="받는 분별 이름과 배송 조회 링크를 한 줄씩 모아 복사해요" onClick={() => copyRecipientLinks(o)}>
+                            주문자에게 배송 안내
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td>
                     {[...(o.shipments || [])].sort((a, b) => a.seq - b.seq).map((s) => (
@@ -477,12 +540,23 @@ export default function Orders({ orders, reload, notify }) {
                     {[...(o.shipments || [])].sort((a, b) => a.seq - b.seq).map((s) => {
                       const nos = trackingList(s.tracking_no);
                       const locked = o.status === '취소' || !!o.purged_at;
+                      // 송장이 있는 배송지: 받는 분께 배송 조회 링크 보내기
+                      const share = nos.length > 0 && canShare(o) && s.track_token && (
+                        <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-start' }}>
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            <button type="button" style={KAKAO_MINI} title={SHARE_TIP} onClick={() => shareShip(s)}>배송 안내 카톡</button>
+                            <button type="button" className="btn" style={MINI} onClick={() => copyMsg(`${shippedMessage(s.recipient_name, nos)}\n배송 조회: ${trackUrl(s.track_token)}`)}>문구 복사</button>
+                          </div>
+                          {s.share_sent_at && <span className="muted" style={{ fontSize: 12 }} title={SHARE_TIP}>배송 안내 보냄 {md(kstDate(s.share_sent_at))}</span>}
+                        </div>
+                      );
                       // 송장이 여러 개면 한 줄에 하나씩 보여주고, "고치기"를 누르면 쉼표로 이은 입력칸
                       if (nos.length > 1 && editing !== s.id) {
                         return (
                           <div className="ship-line" key={s.id}>
                             {nos.map((no) => <span key={no} className="nowrap" style={{ fontSize: 13 }}>{no}</span>)}
                             {!locked && <button className="btn-text" style={{ alignSelf: 'flex-start', fontSize: 13 }} onClick={() => setEditing(s.id)}>고치기</button>}
+                            {share}
                           </div>
                         );
                       }
@@ -497,6 +571,7 @@ export default function Orders({ orders, reload, notify }) {
                             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
                             disabled={locked}
                           />
+                          {share}
                         </div>
                       );
                     })}

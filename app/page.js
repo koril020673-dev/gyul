@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { config } from '@/lib/config';
 import { won, productLabel } from '@/lib/format';
+import { KakaoSdk, shareText, orderMessage, recipientMessage, trackUrl, siteOrigin, accountNumber } from '@/lib/kakaoShare';
+import CopyButton from '@/components/CopyButton';
 
 const emptyShipment = () => ({
   recipient_name: '', recipient_phone: '', zipcode: '', address1: '', address2: '', memo: '', qty: {},
@@ -102,32 +104,12 @@ export default function OrderPage() {
     window.scrollTo(0, 0);
   }
 
-  if (done) {
-    return (
-      <main className="shop">
-        <header className="hero">
-          <small>{config.farmName} · 제주</small>
-          <h1>주문이 접수됐어요</h1>
-          <p>{done.name}님, 감사합니다.</p>
-        </header>
-        <div className="wrap">
-          <section className="card">
-            <div className="sum-line"><span>주문번호</span><strong>{done.order_id}</strong></div>
-            <div className="total"><span>입금하실 금액</span><strong>{won(done.total_price)}</strong></div>
-            <div className="note">{`입금 계좌: ${config.bankInfo}\n주문 순서대로 발송해요.`}</div>
-          </section>
-          <Link href="/lookup" className="btn btn-primary btn-big" style={{ display: 'grid', placeItems: 'center', textDecoration: 'none' }}>
-            주문 상태 확인하기
-          </Link>
-          <p className="muted" style={{ textAlign: 'center', margin: 0 }}>주문하신 분 이름과 연락처로 언제든 조회할 수 있어요.</p>
-        </div>
-      </main>
-    );
-  }
+  if (done) return <OrderDone done={done} />;
 
   return (
     <main className="shop">
       <Script src="https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js" strategy="lazyOnload" />
+      <KakaoSdk />{/* 주문 완료 화면의 카톡 버튼이 바로 되게 미리 불러 둠 */}
       <header className="hero">
         <small>{config.farmName} · 제주</small>
         <h1>감귤 주문서</h1>
@@ -237,6 +219,74 @@ export default function OrderPage() {
         </button>
       </form>
     </main>
+  );
+}
+
+// ---------- 주문 완료 화면 ----------
+function OrderDone({ done }) {
+  const ships = done.shipments || []; // 006_tracking_links.sql 실행 전 DB면 비어 있음
+
+  function saveToKakao() {
+    shareText({
+      text: orderMessage({ orderId: done.order_id, shipments: ships, total: done.total_price }),
+      url: `${siteOrigin()}/lookup`,
+      buttonTitle: '주문 조회',
+    });
+  }
+
+  return (
+    <main className="shop">
+      <KakaoSdk />
+      <header className="hero">
+        <small>{config.farmName} · 제주</small>
+        <h1>주문이 접수됐어요</h1>
+        <p>{done.name}님, 감사합니다.</p>
+      </header>
+      <div className="wrap">
+        <section className="card">
+          <div className="total done-big"><span>주문번호</span><strong>{done.order_id}</strong></div>
+          <div className="total done-big"><span>입금하실 금액</span><strong>{won(done.total_price)}</strong></div>
+          <div className="hr" />
+          <div className="label">입금 계좌</div>
+          <div className="done-acct">{config.bankInfo}</div>
+          <CopyButton text={accountNumber()} label="계좌번호 복사" className="btn btn-big" />
+          <div className="muted">주문 순서대로 발송해요.</div>
+        </section>
+
+        <section className="card">
+          <button type="button" className="btn btn-big btn-kakao" onClick={saveToKakao}>카톡으로 저장하기</button>
+          <p className="muted" style={{ margin: 0, textAlign: 'center' }}>나와의 채팅에 보내 두면 계좌번호를 다시 찾기 쉬워요</p>
+        </section>
+
+        {ships.map((s) => <RecipientCard key={s.seq} s={s} />)}
+
+        <Link href="/lookup" className="btn btn-primary btn-big" style={{ display: 'grid', placeItems: 'center', textDecoration: 'none' }}>
+          주문 상태 확인하기
+        </Link>
+        <p className="muted" style={{ textAlign: 'center', margin: 0 }}>주문하신 분 이름과 연락처로 언제든 조회할 수 있어요.</p>
+      </div>
+    </main>
+  );
+}
+
+function RecipientCard({ s }) {
+  const url = trackUrl(s.track_token);
+  return (
+    <section className="card">
+      <h2>{s.recipient_name}님께</h2>
+      <div>{(s.items || []).map((it) => `${it.name} ${Number(it.weight_kg)}kg × ${it.qty}`).join(', ')}</div>
+      <div className="done-link">{url}</div>
+      <div className="btn-row">
+        <button
+          type="button" className="btn btn-kakao"
+          onClick={() => shareText({ text: recipientMessage(s.recipient_name), url, buttonTitle: '배송 조회' })}
+        >
+          카톡으로 보내기
+        </button>
+        <CopyButton text={url} label="링크 복사" />
+      </div>
+      <p className="muted" style={{ margin: 0 }}>받는 분께 이 링크를 보내 두시면, 발송 후 송장번호가 자동으로 보여요.</p>
+    </section>
   );
 }
 

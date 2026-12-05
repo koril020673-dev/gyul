@@ -6,6 +6,8 @@ import { supabase } from '@/lib/supabase';
 import { config, LOTTE_TRACKING_URL } from '@/lib/config';
 import { won, date, trackingList } from '@/lib/format';
 import StatusSteps, { StatusPill } from '@/components/StatusSteps';
+import CopyButton from '@/components/CopyButton';
+import { KakaoSdk, shareText, recipientMessage, trackUrl } from '@/lib/kakaoShare';
 
 export default function LookupPage() {
   const [name, setName] = useState('');
@@ -32,6 +34,7 @@ export default function LookupPage() {
 
   return (
     <main className="shop">
+      <KakaoSdk />
       <header className="hero">
         <small>{config.farmName} · 제주</small>
         <h1>주문 조회</h1>
@@ -85,6 +88,23 @@ export default function LookupPage() {
                   </div>
                 ) : (
                   <div style={{ marginTop: 6 }}>송장번호는 발송하면 여기에 나와요.</div>
+                )}
+                {s.track_token && (
+                  // 받는 분께 보낼 배송 조회 링크
+                  <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <a href={`/t/${s.track_token}`} target="_blank" rel="noopener" className="btn" style={{ display: 'grid', placeItems: 'center', textDecoration: 'none', color: 'var(--text)' }}>
+                      배송 조회 화면 열기
+                    </a>
+                    <div className="btn-row">
+                      <button
+                        type="button" className="btn btn-kakao"
+                        onClick={() => shareText({ text: recipientMessage(s.recipient_name), url: trackUrl(s.track_token), buttonTitle: '배송 조회' })}
+                      >
+                        카톡으로 보내기
+                      </button>
+                      <CopyButton text={trackUrl(s.track_token)} label="링크 복사" />
+                    </div>
+                  </div>
                 )}
               </div>
             ))}

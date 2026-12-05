@@ -134,3 +134,44 @@ table.grid.pset th { overflow: hidden; text-overflow: ellipsis; }
   table.grid.ptable td .small-input { width: 60%; }
   table.grid.ptable tfoot tr { background: var(--soft); border-top: 2px solid var(--line); }
 }
+
+/* ---------- 받는 분 배송 조회 화면 (/t/...) : 어르신용 큰 글씨 ---------- */
+.trk { font-size: 20px; line-height: 1.5; background: #fff; }
+.trk-head { background: var(--accent); color: #fff; padding: 24px 20px; }
+.trk-head h1 { font-size: 24px; font-weight: 800; }
+.trk-body { padding: 24px 20px 40px; display: flex; flex-direction: column; gap: 28px; }
+.trk p { margin: 0; }
+.trk-big { font-size: 24px; }
+.trk-who { display: flex; flex-direction: column; gap: 8px; }
+.trk-items { margin: 0; padding: 0 0 0 24px; }
+.trk-msg { font-size: 21px; background: var(--accent-soft); border-radius: 14px; padding: 18px; }
+.trk-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); }
+.trk-steps li { display: flex; flex-direction: column; align-items: center; gap: 8px; position: relative; color: var(--sub); font-size: 20px; text-align: center; }
+.trk-steps li::before { content: ''; position: absolute; top: 28px; right: 50%; width: 100%; height: 4px; background: var(--line2); }
+.trk-steps li:first-child::before { display: none; }
+.trk-steps li.done::before, .trk-steps li.now::before { background: var(--green); }
+.trk-steps .dot { width: 56px; height: 56px; border-radius: 50%; border: 3px solid var(--line2); background: #fff; display: grid; place-items: center; font-size: 24px; font-weight: 800; z-index: 1; }
+.trk-steps li.done .dot { background: var(--green); border-color: var(--green); color: #fff; }
+.trk-steps li.now .dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.trk-steps li.now { color: var(--text); font-weight: 800; }
+.trk-steps small { font-size: 18px; }
+.trk-ship { display: flex; flex-direction: column; gap: 12px; }
+.trk-go, .trk-call { display: grid; place-items: center; min-height: 64px; border-radius: 14px; font-size: 22px; font-weight: 800; text-decoration: none; text-align: center; padding: 8px 16px; }
+.trk-go { background: var(--accent); color: #fff; }
+.trk-call { background: #fff; color: var(--text); border: 2px solid var(--text); }
+.trk-small { font-size: 17px; color: var(--sub); text-align: center; }
+.trk-no { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.trk-no span { font-size: 18px; color: var(--sub); }
+.trk-no b { font-size: 28px; letter-spacing: 1px; word-break: break-all; }
+.trk-copy { min-height: 60px; font-size: 20px; }
+.trk-foot { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--line); padding-top: 24px; }
+
+/* ---------- 주문 완료 화면 ---------- */
+.done-big { font-size: 20px; }
+.done-big strong { font-size: 28px; font-weight: 800; color: var(--accent-text); }
+.done-acct { font-size: 19px; font-weight: 700; line-height: 1.5; word-break: keep-all; }
+.done-link { font-size: 14px; word-break: break-all; background: var(--soft); border-radius: 10px; padding: 10px 12px; }
+.btn-kakao { border: 0; background: #FEE500; color: #191600; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn-row .btn { flex: 1; min-width: 130px; height: 54px; font-size: 16px; }
+.mini { height: 30px; font-size: 12px; padding: 0 8px; border-radius: 6px; }
