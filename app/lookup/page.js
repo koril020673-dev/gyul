@@ -98,7 +98,7 @@ export default function LookupPage() {
                     <div className="btn-row">
                       <button
                         type="button" className="btn btn-kakao"
-                        onClick={() => shareText({ text: recipientMessage(s.recipient_name), url: trackUrl(s.track_token), buttonTitle: '배송 조회' })}
+                        onClick={() => shareText({ text: recipientMessage({ buyer_name: name.trim(), farm: !!o.farm_order }, s), url: trackUrl(s.track_token), buttonTitle: '배송 조회' })}
                       >
                         카톡으로 보내기
                       </button>

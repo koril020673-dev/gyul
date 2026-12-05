@@ -209,7 +209,7 @@ export default function OrderPage() {
 
         <label className="consent">
           <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
-          <span>배송을 위해 이름·연락처·주소를 수집하고, {config.retention} 뒤 파기하는 데 동의합니다. (필수)</span>
+          <span>배송을 위해 이름·연락처·주소를 수집하고, {config.retention} 뒤 파기하는 데 동의합니다. 주문·배송 안내 문자가 주문자와 받는 분 연락처로 발송됩니다. (필수)</span>
         </label>
 
         {error && <div className="error" role="alert">{error}</div>}
@@ -225,10 +225,12 @@ export default function OrderPage() {
 // ---------- 주문 완료 화면 ----------
 function OrderDone({ done }) {
   const ships = done.shipments || []; // 006_tracking_links.sql 실행 전 DB면 비어 있음
+  // 공유 문구용 (farm_order: 주문자가 농장 번호면 받는 분 문구를 농장 버전으로. 007_sms.sql 실행 전이면 false)
+  const order = { id: done.order_id, buyer_name: done.name, total_price: done.total_price, farm: !!done.farm_order, shipments: ships };
 
   function saveToKakao() {
     shareText({
-      text: orderMessage({ orderId: done.order_id, shipments: ships, total: done.total_price }),
+      text: orderMessage(order),
       url: `${siteOrigin()}/lookup`,
       buttonTitle: '주문 조회',
     });
@@ -258,7 +260,7 @@ function OrderDone({ done }) {
           <p className="muted" style={{ margin: 0, textAlign: 'center' }}>나와의 채팅에 보내 두면 계좌번호를 다시 찾기 쉬워요</p>
         </section>
 
-        {ships.map((s) => <RecipientCard key={s.seq} s={s} />)}
+        {ships.map((s) => <RecipientCard key={s.seq} s={s} order={order} />)}
 
         <Link href="/lookup" className="btn btn-primary btn-big" style={{ display: 'grid', placeItems: 'center', textDecoration: 'none' }}>
           주문 상태 확인하기
@@ -269,7 +271,7 @@ function OrderDone({ done }) {
   );
 }
 
-function RecipientCard({ s }) {
+function RecipientCard({ s, order }) {
   const url = trackUrl(s.track_token);
   return (
     <section className="card">
@@ -279,7 +281,7 @@ function RecipientCard({ s }) {
       <div className="btn-row">
         <button
           type="button" className="btn btn-kakao"
-          onClick={() => shareText({ text: recipientMessage(s.recipient_name), url, buttonTitle: '배송 조회' })}
+          onClick={() => shareText({ text: recipientMessage(order, s), url, buttonTitle: '배송 조회' })}
         >
           카톡으로 보내기
         </button>

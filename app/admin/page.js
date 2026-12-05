@@ -7,6 +7,8 @@ import { kstDate, kstToday } from '@/lib/format';
 import Orders from '@/components/admin/Orders';
 import Referrals from '@/components/admin/Referrals';
 import Products from '@/components/admin/Products';
+import SmsSettings from '@/components/admin/SmsSettings';
+import { parseFarmPhones } from '@/lib/messages';
 
 const ORDER_SELECT =
   '*, shipments(*, shipment_items(id, qty, unit_price, product_id, products(name, weight_kg, ship_name, price, sort_order)))';
@@ -20,6 +22,8 @@ export default function AdminPage() {
   const [showPast, setShowPast] = useState(false);
   const [flash, setFlash] = useState('');
   const [dirty, setDirty] = useState(false); // 상품 설정에 저장하지 않은 변경이 있는지
+  const [smsSettings, setSmsSettings] = useState({}); // settings 의 sms_* 값
+  const [smsLogs, setSmsLogs] = useState([]);         // 문자 기록 (최근 것부터)
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -30,15 +34,20 @@ export default function AdminPage() {
   const notify = useCallback((msg) => { setFlash(msg); setTimeout(() => setFlash(''), 2500); }, []);
 
   const reload = useCallback(async () => {
-    const [o, p, st] = await Promise.all([
+    const [o, p, st, ss, sl] = await Promise.all([
       supabase.from('orders').select(ORDER_SELECT).order('id', { ascending: false }).limit(2000),
       supabase.from('products').select('*').order('sort_order').order('id'),
       supabase.from('settings').select('value').eq('key', 'season_start').maybeSingle(),
+      supabase.from('settings').select('key, value').like('key', 'sms_%'),
+      supabase.from('sms_logs').select('*').order('id', { ascending: false }).limit(5000),
     ]);
     if (o.error || p.error) { notify('불러오기 실패: ' + (o.error || p.error).message); return; }
     setOrders(o.data || []);
     setProducts(p.data || []);
     setSeasonStart(st.data?.value || '');
+    // 007_sms.sql 실행 전이면 표가 없어서 오류 → 빈 값으로
+    setSmsSettings(Object.fromEntries((ss.data || []).map((r) => [r.key, r.value])));
+    setSmsLogs(sl.error ? [] : sl.data || []);
   }, [notify]);
 
   useEffect(() => { if (session) reload(); }, [session, reload]);
@@ -112,7 +121,14 @@ export default function AdminPage() {
         </div>
       </header>
       <main className="container">
-        {tab === 'orders' && <Orders orders={seasonOrders} reload={reload} notify={notify} />}
+        <SmsSettings token={session.access_token} settings={smsSettings} onSaved={reload} notify={notify} />
+        {tab === 'orders' && (
+          <Orders
+            orders={seasonOrders} reload={reload} notify={notify}
+            farmPhones={parseFarmPhones(smsSettings.sms_farm_phones ?? '01066769923')}
+            smsLogs={smsLogs} smsEnabled={smsSettings.sms_enabled === 'true'}
+          />
+        )}
         {tab === 'referrals' && <Referrals orders={seasonOrders} products={products} reload={reload} notify={notify} />}
         {tab === 'products' && <Products products={products} orders={seasonOrders} reload={reload} notify={notify} onDirtyChange={setDirty} />}
       </main>

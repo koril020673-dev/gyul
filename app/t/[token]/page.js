@@ -59,7 +59,9 @@ function Tracking({ t }) {
         {t.recipient_name
           ? <p className="trk-big"><b>{t.recipient_name}</b>님께 보낸 감귤이에요</p>
           : <p className="trk-big">보내 드린 감귤이에요</p>}
-        {t.sender_name && <p>보내신 분: <b>{t.sender_name}</b></p>}
+        {t.farm_order
+          ? <p>보내신 분: <b>{config.farmName}</b></p>
+          : t.sender_name && <p>보내신 분: <b>{t.sender_name}</b></p>}
         {t.items?.length > 0 && (
           <ul className="trk-items">
             {t.items.map((it, i) => <li key={i}>{it.name} {Number(it.weight_kg)}kg × {it.qty}상자</li>)}

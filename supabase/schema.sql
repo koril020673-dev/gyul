@@ -68,6 +68,11 @@ alter table shipments alter column track_token set not null;
 create unique index if not exists shipments_track_token_key on shipments (track_token);
 alter table shipments add column if not exists share_sent_at   timestamptz; -- 배송 안내 카톡 버튼 누른 시각
 alter table orders    add column if not exists order_shared_at timestamptz; -- 주문 안내 카톡 버튼 누른 시각
+-- 문자 보낸 시각 (supabase/007_sms.sql 과 같음. 중복 발송 방지, 건너뛴 경우에도 채움)
+alter table orders    add column if not exists sms_order_sent_at timestamptz; -- 주문자 주문 안내
+alter table orders    add column if not exists sms_ship_sent_at  timestamptz; -- 주문자 배송 안내
+alter table shipments add column if not exists sms_order_sent_at timestamptz; -- 받는 분 주문 안내
+alter table shipments add column if not exists sms_ship_sent_at  timestamptz; -- 받는 분 배송 안내
 
 -- ---------- 배송지별 상품 (배송지 1 : 상품 N) ----------
 create table if not exists shipment_items (
@@ -112,6 +117,31 @@ revoke all on settings from anon;
 insert into settings (key, value)
 values ('season_start', ((now() at time zone 'Asia/Seoul')::date)::text)
 on conflict (key) do nothing;
+-- 문자 설정 기본값 (없을 때만. 관리자 화면 상단 "문자"에서 바꿈)
+insert into settings (key, value) values
+  ('sms_enabled', 'false'),
+  ('sms_order_buyer', 'true'),
+  ('sms_order_recipient', 'true'),
+  ('sms_ship_buyer', 'true'),
+  ('sms_ship_recipient', 'true'),
+  ('sms_farm_phones', '01066769923')
+on conflict (key) do nothing;
+
+-- ---------- 농장 번호인지 (settings.sms_farm_phones, 쉼표로 여러 개, 숫자만 비교) ----------
+-- 농장 주문 = 주문자 전화번호가 농장 번호인 주문 (이름은 비교하지 않음)
+create or replace function is_farm_phone(p text)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select regexp_replace(coalesce(p, ''), '\D', '', 'g') <> ''
+     and exists (
+       select 1
+       from settings s
+       cross join lateral unnest(string_to_array(coalesce(s.value, ''), ',')) as f(v)
+       where s.key = 'sms_farm_phones'
+         and regexp_replace(f.v, '\D', '', 'g') = regexp_replace(p, '\D', '', 'g'));
+$$;
+revoke all on function is_farm_phone(text) from public, anon;
+grant execute on function is_farm_phone(text) to authenticated;
 
 -- ---------- 오늘(한국시간) 판매 중인지: 판매 체크 + 종료일 ----------
 create or replace function is_on_sale(p products) returns boolean
@@ -221,14 +251,16 @@ begin
       'seq', v_seq,
       'recipient_name', trim(v_ship->>'recipient_name'),
       'track_token', v_token,
-      'items', (select jsonb_agg(jsonb_build_object('name', p.name, 'weight_kg', p.weight_kg, 'qty', si.qty) order by si.id)
+      'items', (select jsonb_agg(jsonb_build_object('name', p.name, 'weight_kg', p.weight_kg, 'ship_name', p.ship_name, 'qty', si.qty) order by si.id)
                 from shipment_items si join products p on p.id = si.product_id
                 where si.shipment_id = v_ship_id)));
   end loop;
 
   update orders set total_price = v_total where id = v_order_id;
-  -- shipments: [{ seq, recipient_name, track_token, items:[{name, weight_kg, qty}] }]
-  return jsonb_build_object('order_id', v_order_id, 'total_price', v_total, 'shipments', v_ships);
+  -- shipments: [{ seq, recipient_name, track_token, items:[{name, weight_kg, ship_name, qty}] }]
+  -- farm_order: 주문자가 농장 번호면 true (주문 완료 화면의 카톡 문구를 농장 버전으로)
+  return jsonb_build_object('order_id', v_order_id, 'total_price', v_total, 'shipments', v_ships,
+                            'farm_order', is_farm_phone(v_phone));
 end;
 $$;
 
@@ -242,13 +274,14 @@ language sql stable security definer set search_path = public as $$
            jsonb_build_object(
              'id', o.id, 'status', o.status, 'total_price', o.total_price,
              'created_at', o.created_at,
+             'farm_order', is_farm_phone(o.buyer_phone),
              'shipments', (
                select jsonb_agg(jsonb_build_object(
                         'seq', s.seq, 'recipient_name', s.recipient_name,
                         'address1', s.address1, 'tracking_no', s.tracking_no,
                         'track_token', s.track_token,
                         'items', (select jsonb_agg(jsonb_build_object(
-                                    'name', p.name, 'weight_kg', p.weight_kg, 'qty', si.qty))
+                                    'name', p.name, 'weight_kg', p.weight_kg, 'ship_name', p.ship_name, 'qty', si.qty))
                                   from shipment_items si join products p on p.id = si.product_id
                                   where si.shipment_id = s.id)
                       ) order by s.seq)
@@ -288,8 +321,9 @@ language sql stable security definer set search_path = public as $$
       jsonb_build_object(
         'purged', false,
         'status', o.status,
+        'farm_order', f.farm,   -- 농장 주문이면 화면에서 보내신 분을 농장 이름으로
         'recipient_name', mask_name(s.recipient_name),
-        'sender_name', mask_name(o.buyer_name),
+        'sender_name', case when f.farm then null else mask_name(o.buyer_name) end,
         'items', coalesce((
           select jsonb_agg(jsonb_build_object('name', p.name, 'weight_kg', p.weight_kg, 'qty', si.qty) order by si.id)
           from shipment_items si join products p on p.id = si.product_id
@@ -301,6 +335,7 @@ language sql stable security definer set search_path = public as $$
   end
   from shipments s
   join orders o on o.id = s.order_id
+  cross join lateral (select is_farm_phone(o.buyer_phone) as farm) f
   -- 송장 칸("260177521111, 260177521122")을 숫자 묶음 배열로 (하이픈 무시, 중복 제거, 순서 유지)
   cross join lateral (
     select coalesce(jsonb_agg(x.n order by x.ord), '[]'::jsonb) as nos
@@ -424,6 +459,30 @@ $$;
 
 revoke all on function merge_orders(bigint[]) from public, anon;
 grant execute on function merge_orders(bigint[]) to authenticated;
+
+-- =========================================================
+-- 문자 기록 (supabase/007_sms.sql 과 같은 내용). 관리자는 읽기만, 쓰기는 서버(서비스 롤 키)만
+-- 전화번호는 가려서(010-****-5678)만 저장
+-- =========================================================
+create table if not exists sms_logs (
+  id           bigint generated always as identity primary key,
+  created_at   timestamptz not null default now(),
+  order_id     bigint references orders(id) on delete set null,
+  shipment_id  bigint references shipments(id) on delete set null,
+  kind         text not null
+               constraint sms_logs_kind_check check (kind in ('order_buyer','order_recipient','ship_buyer','ship_recipient','test')),
+  to_masked    text,
+  status       text not null
+               constraint sms_logs_status_check check (status in ('sent','failed','skipped')),
+  message_type text,   -- SMS / LMS
+  error        text    -- 실패 이유 또는 건너뛴 이유
+);
+create index if not exists sms_logs_order_idx on sms_logs (order_id);
+alter table sms_logs enable row level security;
+drop policy if exists admin_read on sms_logs;
+create policy admin_read on sms_logs for select to authenticated using (true);
+revoke all on sms_logs from anon, authenticated;
+grant select on sms_logs to authenticated;
 
 -- ---------- 처음 상품 (가격·판매 종료일은 관리자 화면에서 수정) ----------
 insert into products (name, ship_name, weight_kg, price, is_active, sort_order)
