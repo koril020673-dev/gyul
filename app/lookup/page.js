@@ -8,6 +8,7 @@ import { won, date, trackingList } from '@/lib/format';
 import StatusSteps, { StatusPill } from '@/components/StatusSteps';
 import CopyButton from '@/components/CopyButton';
 import { KakaoSdk, shareText, recipientMessage, trackUrl } from '@/lib/kakaoShare';
+import { isFarmPhone } from '@/lib/messages';
 
 export default function LookupPage() {
   const [name, setName] = useState('');
@@ -98,7 +99,7 @@ export default function LookupPage() {
                     <div className="btn-row">
                       <button
                         type="button" className="btn btn-kakao"
-                        onClick={() => shareText({ text: recipientMessage({ buyer_name: name.trim(), farm: !!o.farm_order }, s), url: trackUrl(s.track_token), buttonTitle: '배송 조회' })}
+                        onClick={() => shareText({ text: recipientMessage({ buyer_name: name.trim(), farm: isFarmPhone(phone) }, s), url: trackUrl(s.track_token), buttonTitle: '배송 조회' })}
                       >
                         카톡으로 보내기
                       </button>

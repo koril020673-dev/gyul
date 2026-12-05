@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { config } from '@/lib/config';
 import { won, productLabel } from '@/lib/format';
+import { isFarmPhone } from '@/lib/messages';
 import { KakaoSdk, shareText, orderMessage, recipientMessage, trackUrl, siteOrigin, accountNumber } from '@/lib/kakaoShare';
 import CopyButton from '@/components/CopyButton';
 
@@ -100,7 +101,7 @@ export default function OrderPage() {
         keepalive: true,
       }).catch(() => {});
     } catch {}
-    setDone({ ...data, name: buyer.name });
+    setDone({ ...data, name: buyer.name, phone: buyer.phone });
     window.scrollTo(0, 0);
   }
 
@@ -209,7 +210,7 @@ export default function OrderPage() {
 
         <label className="consent">
           <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
-          <span>배송을 위해 이름·연락처·주소를 수집하고, {config.retention} 뒤 파기하는 데 동의합니다. 주문·배송 안내 문자가 주문자와 받는 분 연락처로 발송됩니다. (필수)</span>
+          <span>배송을 위해 이름·연락처·주소를 수집하고, {config.retention} 뒤 파기하는 데 동의합니다. (필수)</span>
         </label>
 
         {error && <div className="error" role="alert">{error}</div>}
@@ -225,8 +226,8 @@ export default function OrderPage() {
 // ---------- 주문 완료 화면 ----------
 function OrderDone({ done }) {
   const ships = done.shipments || []; // 006_tracking_links.sql 실행 전 DB면 비어 있음
-  // 공유 문구용 (farm_order: 주문자가 농장 번호면 받는 분 문구를 농장 버전으로. 007_sms.sql 실행 전이면 false)
-  const order = { id: done.order_id, buyer_name: done.name, total_price: done.total_price, farm: !!done.farm_order, shipments: ships };
+  // 공유 문구용 (주문자가 농장 번호 NEXT_PUBLIC_FARM_PHONE 이면 받는 분 문구를 농장 버전으로)
+  const order = { id: done.order_id, buyer_name: done.name, total_price: done.total_price, farm: isFarmPhone(done.phone), shipments: ships };
 
   function saveToKakao() {
     shareText({

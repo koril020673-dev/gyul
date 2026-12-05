@@ -1,11 +1,12 @@
 'use client';
 
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { won, phone, date, kstDate, kstToday, addDays, trackingList } from '@/lib/format';
 import { StatusPill } from '@/components/StatusSteps';
 import { downloadLotteExcel, parseTrackingFile } from '@/lib/excel';
 import { config } from '@/lib/config';
+import { isFarmPhone } from '@/lib/messages';
 import { KakaoSdk, shareText, copyText, orderMessage, shippedMessage, trackUrl, siteOrigin } from '@/lib/kakaoShare';
 
 const FILTERS = ['전체', '접수', '발송중', '발송완료', '취소'];
@@ -38,28 +39,8 @@ const msgOrder = (o, farm) => ({
   })),
 });
 
-// 문자 종류 이름 (기록 보기용)
-const SMS_KIND = { order_buyer: '주문자 주문 안내', order_recipient: '받는 분 주문 안내', ship_buyer: '주문자 배송 안내', ship_recipient: '받는 분 배송 안내', test: '테스트' };
-const SMS_STATUS = { sent: '보냄', failed: '실패', skipped: '건너뜀' };
-const smsKey = (orderId, shipmentId, kind) => `${orderId}|${shipmentId || ''}|${kind}`;
-
-async function adminFetch(path, body) {
-  const { data } = await supabase.auth.getSession();
-  const r = await fetch(path, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${data.session?.access_token || ''}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const json = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(json.error || `오류 ${r.status}`);
-  return json;
-}
-// 발송 결과 { sent, failed, skipped } → "문자 보냄 1 · 건너뜀 1" (아무것도 없으면 '')
-const smsSummary = (t) => {
-  if (!t) return '';
-  const parts = [t.sent && `보냄 ${t.sent}`, t.failed && `실패 ${t.failed}`, t.skipped && `건너뜀 ${t.skipped}`].filter(Boolean);
-  return parts.length ? `문자 ${parts.join(' · ')}` : '';
-};
+// 농장 주문 = 주문자 번호(숫자만)가 NEXT_PUBLIC_FARM_PHONE 과 같은 주문 (어머니가 카톡으로 받아 직접 입력한 주문)
+const isFarm = (o) => isFarmPhone(o.buyer_phone);
 
 const boxesOf = (o) => (o.shipments || []).reduce((n, s) => n + (s.shipment_items || []).reduce((m, it) => m + it.qty, 0), 0);
 // 금액 = 박스 수 × 상품의 현재 가격 (상품·판매 탭과 같은 방식)
@@ -78,52 +59,11 @@ const itemsKey = (s) => {
 };
 const itemLabel = (it) => it.products?.ship_name?.trim() || `${it.products?.name}${Number(it.products?.weight_kg)}k`;
 
-export default function Orders({ orders, reload, notify, farmPhones = [], smsLogs = [], smsEnabled = false }) {
-  const [openLogs, setOpenLogs] = useState(new Set()); // 문자 기록을 펼친 주문 id
-  const [resending, setResending] = useState('');
-  const isFarm = (o) => !!o.buyer_phone && farmPhones.includes(String(o.buyer_phone).replace(/\D/g, ''));
+export default function Orders({ orders, reload, notify }) {
   const orderText = (o) => orderMessage(msgOrder(o, isFarm(o)));
   const shipText = (o, s) => shippedMessage(msgOrder(o, isFarm(o)), {
     recipient_name: s.recipient_name, track_token: s.track_token, tracking_nos: trackingList(s.tracking_no),
   });
-
-  // 문자 상태 한 줄: "주문 문자 ✓ 12/5" / "실패" / "건너뜀(농장 주문)" / "미발송" + 다시 보내기
-  function smsMark({ o, s, kind, label, sentAt }) {
-    const log = sms.last[smsKey(o.id, s?.id, kind)];
-    const locked = o.status === '취소' || !!o.purged_at;
-    let text = null, color = 'var(--sub)';
-    if (log?.status === 'sent') { text = `${label} ✓ ${md(kstDate(log.created_at))}`; color = 'var(--green)'; }
-    else if (log?.status === 'skipped') text = `${label} 건너뜀(${log.error || ''})`;
-    else if (log?.status === 'failed') { text = `${label} 실패`; color = '#B42318'; }
-    else if (sentAt) text = `${label} 보내는 중`;
-    else if (smsEnabled && !locked) text = `${label} 미발송`;
-    if (!text) return null;
-    const canResend = !locked && (log?.status === 'failed' || (!log && !sentAt));
-    const key = smsKey(o.id, s?.id, kind);
-    return (
-      <span style={{ fontSize: 12, color, display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }} title={log?.error || ''}>
-        {text}
-        {canResend && (
-          <button type="button" className="btn" style={{ ...MINI, height: 24 }} disabled={resending === key} onClick={() => resendSms(o, s, kind)}>
-            {resending === key ? '보내는 중…' : '문자 다시 보내기'}
-          </button>
-        )}
-      </span>
-    );
-  }
-
-  // 문자 기록: 종류·대상별 마지막 기록, 주문별 목록 (smsLogs 는 최근 것부터)
-  const sms = useMemo(() => {
-    const last = {};
-    const byOrder = {};
-    for (const l of smsLogs) {
-      if (!l.order_id) continue;
-      const k = smsKey(l.order_id, l.shipment_id, l.kind);
-      if (!last[k]) last[k] = l;
-      (byOrder[l.order_id] ||= []).push(l);
-    }
-    return { last, byOrder };
-  }, [smsLogs]);
   const [filter, setFilter] = useState('접수');
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(new Set());
@@ -254,35 +194,7 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
     const { error } = await supabase.from('shipments').update({ tracking_no: v || null }).eq('id', s.id);
     if (error) return notify('송장 저장 실패: ' + error.message);
     if (v && order.status === '접수') await setStatus([order.id], '발송중');
-    // 배송 안내 문자 (자동 문자가 꺼져 있거나 이미 보냈으면 서버가 아무것도 안 함). 실패해도 송장은 이미 저장됨
-    const smsText = v ? smsSummary(await notifyShipping([s.id])) : '';
-    notify(['송장번호 저장', smsText].filter(Boolean).join(' · '));
-    reload();
-  }
-
-  // 송장이 새로 들어간 배송지들 → 배송 안내 문자. 결과 { sent, failed, skipped } (오류면 { error })
-  async function notifyShipping(shipmentIds) {
-    if (!shipmentIds.length) return null;
-    try {
-      return await adminFetch('/api/notify-shipping', { shipment_ids: shipmentIds });
-    } catch (e) {
-      return { failed: 0, error: e.message };
-    }
-  }
-
-  // 문자 다시 보내기 (실패·미발송). 같은 규칙(농장 주문·같은 번호 등) 적용
-  async function resendSms(o, s, kind) {
-    const key = smsKey(o.id, s?.id, kind);
-    if (!confirm(`${SMS_KIND[kind]} 문자를 다시 보낼까요?`)) return;
-    setResending(key);
-    try {
-      const t = await adminFetch('/api/sms/resend', { order_id: o.id, shipment_id: s?.id || null, kind });
-      notify(smsSummary(t) || '보낼 문자가 없어요');
-    } catch (e) {
-      notify('다시 보내기 실패: ' + e.message);
-    }
-    setResending('');
-    reload();
+    else { notify('송장번호 저장'); reload(); }
   }
 
   function exportExcel() {
@@ -426,7 +338,6 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
       if (merged === (p.s.tracking_no || '')) return;
       const { error } = await supabase.from('shipments').update({ tracking_no: merged }).eq('id', p.s.id);
       if (error) { failed.push(p.s.recipient_name); p.failed = true; }
-      else p.changed = true;
     }));
     const ok = list.filter((p) => !p.failed);
     const toShip = [...new Set(ok.filter((p) => p.o.status === '접수').map((p) => p.o.id))];
@@ -439,11 +350,7 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
       else shipped = data?.length ?? toShip.length;
     }
 
-    // 이번에 송장이 새로 들어간 배송지로 배송 안내 문자 한 번 (같은 파일을 다시 올려도 서버가 중복을 막음)
-    const smsResult = await notifyShipping(ok.filter((p) => p.changed).map((p) => p.s.id));
-
     setUpload({
-      sms: smsResult?.error ? `문자 보내기 실패: ${smsResult.error}` : smsSummary(smsResult),
       file: file.name,
       trackings: ok.reduce((n, p) => n + p.nos.size, 0),
       places: ok.length,
@@ -488,7 +395,6 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
           {upload.mismatch.length > 0 && (
             <div><b>박스 수와 송장 수가 다름 {upload.mismatch.length}곳</b>: {upload.mismatch.join(', ')}</div>
           )}
-          {upload.sms && <div><b>{upload.sms}</b></div>}
           {upload.failed.length > 0 && (
             <div style={{ color: '#B42318' }}><b>저장 실패</b>: {upload.failed.join(', ')}</div>
           )}
@@ -573,8 +479,7 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
             </thead>
             <tbody>
               {shown.map((o) => (
-                <Fragment key={o.id}>
-                <tr>
+                <tr key={o.id}>
                   <td><input type="checkbox" aria-label={`${o.id} 선택`} checked={sel.has(o.id)} onChange={() => toggle(o.id)} /></td>
                   <td className="nowrap"><b>{o.id}</b><div className="muted">{date(o.created_at)}</div></td>
                   <td className="nowrap">
@@ -585,7 +490,7 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
                         <b>{o.buyer_name}</b>
                         {isFarm(o) && (
                           <span
-                            title="주문자가 농장 번호예요. 주문자 문자는 안 보내고, 받는 분 문자는 농장 이름으로 보내요"
+                            title="주문자가 농장 번호(NEXT_PUBLIC_FARM_PHONE)예요. 받는 분 카톡 문구가 농장 이름으로 나가요"
                             style={{ marginLeft: 6, padding: '0 6px', borderRadius: 4, background: 'var(--accent-soft)', color: 'var(--accent-text)', fontSize: 12, fontWeight: 700 }}
                           >
                             농장 주문
@@ -609,19 +514,6 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
                         )}
                       </div>
                     )}
-                    <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-start' }}>
-                      {smsMark({ o, kind: 'order_buyer', label: '주문 문자', sentAt: o.sms_order_sent_at })}
-                      {(o.shipments || []).some((s) => trackingList(s.tracking_no).length) &&
-                        smsMark({ o, kind: 'ship_buyer', label: '배송 문자', sentAt: o.sms_ship_sent_at })}
-                      {sms.byOrder[o.id]?.length > 0 && (
-                        <button
-                          type="button" className="btn-text" style={{ minHeight: 24, fontSize: 12, padding: 0 }}
-                          onClick={() => setOpenLogs((cur) => { const n = new Set(cur); n.has(o.id) ? n.delete(o.id) : n.add(o.id); return n; })}
-                        >
-                          {openLogs.has(o.id) ? '문자 기록 닫기' : `문자 기록 보기 (${sms.byOrder[o.id].length})`}
-                        </button>
-                      )}
-                    </div>
                   </td>
                   <td>
                     {[...(o.shipments || [])].sort((a, b) => a.seq - b.seq).map((s) => (
@@ -646,7 +538,6 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
                         )}
                         <div>{(s.shipment_items || []).map((it) => `${it.products.name} ${Number(it.products.weight_kg)}kg×${it.qty}`).join(', ')}</div>
                         {!o.purged_at && s.memo && <div className="muted">메모: {s.memo}</div>}
-                        {smsMark({ o, s, kind: 'order_recipient', label: '주문 문자', sentAt: s.sms_order_sent_at })}
                       </div>
                     ))}
                   </td>
@@ -680,7 +571,6 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
                             <button type="button" className="btn" style={MINI} onClick={() => copyMsg(`${shipText(o, s)}\n배송 조회: ${trackUrl(s.track_token)}`)}>문구 복사</button>
                           </div>
                           {s.share_sent_at && <span className="muted" style={{ fontSize: 12 }} title={SHARE_TIP}>배송 안내 보냄 {md(kstDate(s.share_sent_at))}</span>}
-                          {smsMark({ o, s, kind: 'ship_recipient', label: '배송 문자', sentAt: s.sms_ship_sent_at })}
                         </div>
                       );
                       // 송장이 여러 개면 한 줄에 하나씩 보여주고, "고치기"를 누르면 쉼표로 이은 입력칸
@@ -710,39 +600,6 @@ export default function Orders({ orders, reload, notify, farmPhones = [], smsLog
                     })}
                   </td>
                 </tr>
-                {openLogs.has(o.id) && (
-                  // 이 주문의 문자 기록 (번호는 가려서 저장됨)
-                  <tr>
-                    <td />
-                    <td colSpan={7} style={{ background: 'var(--soft)' }}>
-                      <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
-                        <thead>
-                          <tr style={{ color: 'var(--sub)', textAlign: 'left' }}>
-                            <th style={{ padding: 4 }}>시각</th><th style={{ padding: 4 }}>종류</th><th style={{ padding: 4 }}>받는 번호</th>
-                            <th style={{ padding: 4 }}>결과</th><th style={{ padding: 4 }}>이유·오류</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(sms.byOrder[o.id] || []).map((l) => (
-                            <tr key={l.id}>
-                              <td style={{ padding: 4, whiteSpace: 'nowrap' }}>{date(l.created_at)}</td>
-                              <td style={{ padding: 4 }}>
-                                {SMS_KIND[l.kind] || l.kind}
-                                {l.shipment_id && (() => { const s = (o.shipments || []).find((x) => x.id === l.shipment_id); return s ? ` · 받는 분 ${s.seq}` : ''; })()}
-                              </td>
-                              <td style={{ padding: 4, whiteSpace: 'nowrap' }}>{l.to_masked}</td>
-                              <td style={{ padding: 4, color: l.status === 'failed' ? '#B42318' : l.status === 'sent' ? 'var(--green)' : 'var(--sub)' }}>
-                                {SMS_STATUS[l.status] || l.status}{l.message_type ? ` (${l.message_type})` : ''}
-                              </td>
-                              <td style={{ padding: 4 }}>{l.error}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </td>
-                  </tr>
-                )}
-                </Fragment>
               ))}
               {shown.length === 0 && (
                 <tr><td colSpan={8} className="muted" style={{ padding: 24, textAlign: 'center' }}>해당하는 주문이 없어요.</td></tr>
